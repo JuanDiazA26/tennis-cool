@@ -1,20 +1,19 @@
 # =============================================================
 # 05_export_tableau.R
-# Proyecto: Predictor de partidos ATP + perfiles de juego
 # Entrada : los .rds de data/processed/ (scripts 02, 03 y 04)
 # Salida  : data/tableau/*.csv  -> lo que se conecta en Tableau
 #
-# Ficheros que genera (y para qué dashboard sirven):
+# Ficheros que genera:
 #   1. elo_historial.csv          -> Evolución del Elo
-#   2. jugadores.csv              -> Tabla maestra de jugadores (filtros, fichas)
+#   2. jugadores.csv              -> Tabla maestra de jugadores
 #   3. predicciones.csv           -> Rendimiento del modelo / sorpresas
 #   4. metricas_modelos.csv       -> Rendimiento del modelo
 #   5. calibracion.csv            -> Rendimiento del modelo
 #   6. importancia_variables.csv  -> Rendimiento del modelo
 #   7. cara_a_cara.csv            -> Simulador cara a cara
-#   8. perfiles_jugadores.csv     -> Perfiles de juego (scatter)
-#   9. perfiles_stats_largo.csv   -> Perfiles de juego (barras / radar)
-#  10. perfiles_resumen.csv       -> Perfiles de juego (fichas de perfil)
+#   8. perfiles_jugadores.csv     -> Perfiles de juego
+#   9. perfiles_stats_largo.csv   -> Perfiles de juego
+#  10. perfiles_resumen.csv       -> Perfiles de juego 
 # =============================================================
 
 library(tidyverse)
@@ -25,8 +24,6 @@ dir.create(dir_out, showWarnings = FALSE, recursive = TRUE)
 
 leer <- function(nombre) read_rds(file.path(dir_in, paste0(nombre, ".rds")))
 guardar <- function(df, nombre) {
-  # Formato europeo: separador ";" y decimales con ","
-  # (así Tableau en español detecta bien columnas y números)
   write_csv2(df, file.path(dir_out, paste0(nombre, ".csv")), na = "")
   cat(sprintf("%-28s %7d filas\n", paste0(nombre, ".csv"), nrow(df)))
 }
@@ -41,14 +38,12 @@ modelos       <- leer("modelos")
 perfiles      <- leer("perfiles")
 centros       <- leer("centros")
 
-# Debe coincidir con el reparto usado en 02_elo.R para el elo_mix
 PESO_GENERAL <- 0.5
 
-# Jugadores que aparecerán en el simulador cara a cara
 TOP_CARA_A_CARA <- 50
 
 # -------------------------------------------------------------
-# 1. HISTORIAL DE ELO (formato largo: una fila por jugador y partido)
+# 1. HISTORIAL DE ELO
 # -------------------------------------------------------------
 partidos_por_jugador <- elo_historial |> count(player_id, name = "partidos_totales")
 
@@ -62,9 +57,8 @@ elo_hist_out <- elo_historial |>
 guardar(elo_hist_out, "elo_historial")
 
 # -------------------------------------------------------------
-# 2. TABLA MAESTRA DE JUGADORES (estado ACTUAL de cada uno)
+# 2. TABLA MAESTRA DE JUGADORES
 # -------------------------------------------------------------
-# Datos personales y ranking del último partido de cada jugador
 ultimo_partido <- bind_rows(
   partidos_elo |> transmute(tourney_date, round, player_id = winner_id,
                             player_name = winner_name, mano = winner_hand,
@@ -82,14 +76,12 @@ ultimo_partido <- bind_rows(
   select(player_id, player_name, mano, altura, edad, ranking,
          ultima_fecha = tourney_date)
 
-# Elo general actual
 elo_actual <- elo_historial |>
   group_by(player_id) |>
   slice_tail(n = 1) |>
   ungroup() |>
   select(player_id, elo_actual = elo)
 
-# Elo actual en cada superficie (último partido jugado en esa superficie)
 elo_sup_actual <- elo_historial |>
   group_by(player_id, surface_es) |>
   slice_tail(n = 1) |>
@@ -98,7 +90,6 @@ elo_sup_actual <- elo_historial |>
   pivot_wider(names_from = surface_es, values_from = elo_sup,
               names_prefix = "elo_")
 
-# Balance de victorias
 balance <- elo_historial |>
   group_by(player_id) |>
   summarise(partidos = n(),
@@ -122,7 +113,7 @@ jugadores <- ultimo_partido |>
 guardar(jugadores, "jugadores")
 
 # -------------------------------------------------------------
-# 3. PREDICCIONES (una fila por partido de test / 2026)
+# 3. PREDICCIONES
 # -------------------------------------------------------------
 pred_out <- predicciones |>
   mutate(
@@ -138,7 +129,7 @@ pred_out <- predicciones |>
 guardar(pred_out, "predicciones")
 
 # -------------------------------------------------------------
-# 4. MÉTRICAS (formato largo: una fila por modelo, conjunto y métrica)
+# 4. MÉTRICAS
 # -------------------------------------------------------------
 metricas_out <- metricas |>
   pivot_longer(c(accuracy, auc, brier, log_loss),
@@ -158,7 +149,7 @@ guardar(metricas_out, "metricas_modelos")
 guardar(calibracion |> mutate(tramo = as.character(tramo)), "calibracion")
 
 # -------------------------------------------------------------
-# 6. IMPORTANCIA DE VARIABLES (nombres legibles)
+# 6. IMPORTANCIA DE VARIABLES
 # -------------------------------------------------------------
 nombres_vars <- c(
   diff_elo      = "Diferencia de Elo general",
@@ -179,13 +170,9 @@ guardar(importancia_out, "importancia_variables")
 
 # -------------------------------------------------------------
 # 7. SIMULADOR CARA A CARA
-# Tableau no puede ejecutar el modelo de R, así que precalculamos la
-# probabilidad para TODAS las parejas del top N por Elo actual, en las
-# 3 superficies y a 3 y 5 sets. En Tableau, el usuario elige jugador A,
-# jugador B, superficie y formato con parámetros, y se filtra la fila.
 # -------------------------------------------------------------
 modelo_log <- modelos$logistica
-niveles_sup <- modelo_log$xlevels$superficie      # superficies tal y como las vio el modelo
+niveles_sup <- modelo_log$xlevels$superficie 
 
 mediana_altura <- median(jugadores$altura, na.rm = TRUE)
 mediana_edad   <- median(jugadores$edad,   na.rm = TRUE)
@@ -199,7 +186,6 @@ top <- jugadores |>
             altura  = replace_na(altura, mediana_altura),
             n_partidos = partidos)
 
-# Elo de cada jugador del top en cada superficie (1500 si nunca jugó en ella)
 top_sup <- top |>
   select(player_id) |>
   cross_join(tibble(superficie = niveles_sup)) |>
@@ -224,7 +210,6 @@ cara_a_cara <- top |>
   mutate(
     a_elo_mix = PESO_GENERAL * a_elo_actual + (1 - PESO_GENERAL) * a_elo_sup,
     b_elo_mix = PESO_GENERAL * b_elo_actual + (1 - PESO_GENERAL) * b_elo_sup,
-    # mismas variables y con el mismo nombre que en 03_modelo.R
     diff_elo_mix  = a_elo_mix - b_elo_mix,
     diff_elo_sup  = a_elo_sup - b_elo_sup,
     diff_log_rank = log(b_ranking) - log(a_ranking),
@@ -252,7 +237,7 @@ cara_a_cara_out <- cara_a_cara |>
 guardar(cara_a_cara_out, "cara_a_cara")
 
 # -------------------------------------------------------------
-# 8. PERFILES: UNA FILA POR JUGADOR (scatter saque vs. resto)
+# 8. PERFILES: UNA FILA POR JUGADOR
 # -------------------------------------------------------------
 perfiles_out <- perfiles |>
   select(player_id, player_name, perfil, cluster, partidos, pct_victorias,
@@ -266,8 +251,7 @@ perfiles_out <- perfiles |>
 guardar(perfiles_out, "perfiles_jugadores")
 
 # -------------------------------------------------------------
-# 9. PERFILES EN FORMATO LARGO (una fila por jugador y estadística)
-# Ideal para barras comparativas: cada jugador vs. la media de su perfil
+# 9. PERFILES EN FORMATO LARGO
 # -------------------------------------------------------------
 nombres_stats <- c(
   pct_victorias      = "% victorias",

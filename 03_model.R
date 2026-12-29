@@ -1,35 +1,28 @@
 # =============================================================
 # 03_modelo.R
-# Proyecto: Predictor de partidos ATP + perfiles de juego
-# Entrada : data/processed/partidos_elo.rds   (sale de 02_elo.R)
-# Salida  : data/processed/predicciones.rds   (una fila por partido de test)
-#           data/processed/metricas.rds        (comparación de modelos)
-#           data/processed/importancia.rds     (peso de cada variable)
-#           data/processed/calibracion.rds     (prob. predicha vs real)
-#           data/processed/modelos.rds         (modelos entrenados)
-#
-# Paquetes: install.packages(c("tidyverse", "ranger", "pROC"))
+# Entrada : data/processed/partidos_elo.rds
+# Salida  : data/processed/predicciones.rds 
+#           data/processed/metricas.rds       
+#           data/processed/importancia.rds  
+#           data/processed/calibracion.rds  
+#           data/processed/modelos.rds   
 # =============================================================
 
 library(tidyverse)
-library(ranger)   # random forest rápido
-library(pROC)     # curva ROC y AUC
+library(ranger)
+library(pROC)
 
-set.seed(2026)    # para que el sorteo j1/j2 y el random forest sean reproducibles
+set.seed(2026) 
 
 partidos <- read_rds("data/processed/partidos_elo.rds")
 
 # -------------------------------------------------------------
 # 1. DE "GANADOR/PERDEDOR" A "JUGADOR 1 / JUGADOR 2"
-# Si dejamos las columnas como winner/loser, el modelo "sabe" quién
-# ganó. Sorteamos al azar quién es j1 y la variable objetivo pasa a
-# ser: ¿ganó el jugador 1? (aprox. 50 % de unos y 50 % de ceros)
 # -------------------------------------------------------------
 partidos <- partidos |>
-  filter(year >= 2018) |>                 # 2017 = calentamiento del Elo
-  mutate(gana_j1 = rbinom(n(), 1, 0.5))   # 1 = j1 es el ganador real
+  filter(year >= 2018) |>       
+  mutate(gana_j1 = rbinom(n(), 1, 0.5)) 
 
-# Función auxiliar: devuelve el valor de j1 o j2 según el sorteo
 elige <- function(es_j1, valor_winner, valor_loser) {
   if_else(es_j1 == 1, valor_winner, valor_loser)
 }
@@ -47,7 +40,6 @@ datos <- partidos |>
     j2_elo     = elige(gana_j1, loser_elo,      winner_elo),
     j1_elo_sup = elige(gana_j1, winner_elo_sup, loser_elo_sup),
     j2_elo_sup = elige(gana_j1, loser_elo_sup,  winner_elo_sup),
-    # elo mix es media de elo y elo superficie
     j1_elo_mix = elige(gana_j1, winner_elo_mix, loser_elo_mix),
     j2_elo_mix = elige(gana_j1, loser_elo_mix,  winner_elo_mix),
     j1_rank    = elige(gana_j1, winner_rank,    loser_rank),
@@ -62,8 +54,6 @@ datos <- partidos |>
 
 # -------------------------------------------------------------
 # 2. TRATAMIENTO DE NULOS
-# - Ranking vacío = jugador sin ranking -> le damos 2000
-# - Edad / altura vacías -> mediana de todos los jugadores
 # -------------------------------------------------------------
 mediana_edad   <- median(c(datos$j1_edad,   datos$j2_edad),   na.rm = TRUE)
 mediana_altura <- median(c(datos$j1_altura, datos$j2_altura), na.rm = TRUE)
@@ -76,20 +66,17 @@ datos <- datos |>
   )
 
 # -------------------------------------------------------------
-# 3. VARIABLES DEL MODELO (todas como diferencia j1 - j2)
-# Trabajar con diferencias hace el modelo simétrico y fácil de leer:
-# "cuanto más Elo tiene j1 respecto a j2, más probable que gane".
+# 3. VARIABLES DEL MODELO
 # -------------------------------------------------------------
 datos <- datos |>
   mutate(
     diff_elo      = j1_elo - j2_elo,
     diff_elo_sup  = j1_elo_sup - j2_elo_sup,
     diff_elo_mix  = j1_elo_mix - j2_elo_mix,
-    # log del ranking: pasar del 1 al 10 importa mucho más que del 101 al 110
-    diff_log_rank = log(j2_rank) - log(j1_rank),   # positivo = j1 mejor clasificado
+    diff_log_rank = log(j2_rank) - log(j1_rank),
     diff_edad     = j1_edad - j2_edad,
     diff_altura   = j1_altura - j2_altura,
-    diff_exp      = log1p(j1_n) - log1p(j2_n),    # experiencia (nº de partidos)
+    diff_exp      = log1p(j1_n) - log1p(j2_n),
     cinco_sets    = as.integer(best_of == 5),
     superficie    = factor(surface_es),
     gana_j1_f     = factor(gana_j1, levels = c(0, 1))
@@ -100,7 +87,7 @@ datos <- datos |>
 # -------------------------------------------------------------
 train <- datos |> filter(year <= 2023)
 test  <- datos |> filter(year %in% 2024:2025)
-vivo  <- datos |> filter(year == 2026)          # temporada en curso
+vivo  <- datos |> filter(year == 2026)      
 
 cat("Train:", nrow(train), "| Test:", nrow(test), "| 2026:", nrow(vivo), "\n")
 
@@ -109,8 +96,6 @@ cat("Train:", nrow(train), "| Test:", nrow(test), "| 2026:", nrow(vivo), "\n")
 # -------------------------------------------------------------
 
 # 5.1 Regresión logística
-# Las variables de superficie y 5 sets entran como interacción con el Elo:
-# no hacen ganar a nadie por sí mismas, pero cambian cuánto pesa el Elo.
 formula_log <- gana_j1 ~ diff_elo_mix + diff_elo_sup + diff_log_rank +
   diff_edad + diff_altura + diff_exp +
   diff_elo_mix:cinco_sets + diff_elo_mix:superficie
@@ -125,13 +110,13 @@ vars_rf <- c("diff_elo", "diff_elo_sup", "diff_elo_mix", "diff_log_rank",
 modelo_rf <- ranger(
   x = train[, vars_rf], y = train$gana_j1_f,
   num.trees = 500,
-  min.node.size = 50,        # hojas grandes = menos sobreajuste
+  min.node.size = 50,
   probability = TRUE,
   importance = "permutation"
 )
 
 # -------------------------------------------------------------
-# 6. PREDICCIONES (prob. de que gane j1)
+# 6. PREDICCIONES
 # -------------------------------------------------------------
 predecir <- function(df) {
   df |>
@@ -148,10 +133,6 @@ vivo <- predecir(vivo)
 
 # -------------------------------------------------------------
 # 7. MÉTRICAS
-# - Accuracy: % de partidos donde el favorito del modelo ganó
-# - AUC: capacidad de ordenar (0,5 = azar, 1 = perfecto)
-# - Brier: error medio de las probabilidades (más bajo = mejor)
-# - Log loss: penaliza mucho estar muy seguro y fallar
 # -------------------------------------------------------------
 metricas_de <- function(real, prob, modelo, conjunto) {
   p <- pmin(pmax(prob, 1e-6), 1 - 1e-6)
@@ -180,11 +161,9 @@ metricas <- bind_rows(
   })
 ) |>
   mutate(across(c(auc, brier, log_loss), ~ if_else(modelo == "Baseline: ranking", NA_real_, .)))
-# (el baseline de ranking solo da 0/1, así que solo tiene sentido su accuracy)
 
 print(metricas, width = Inf)
 
-# Accuracy por superficie (test)
 test |>
   group_by(superficie) |>
   summarise(partidos = n(),
@@ -196,7 +175,6 @@ test |>
 # -------------------------------------------------------------
 # 8. IMPORTANCIA DE VARIABLES
 # -------------------------------------------------------------
-# Logística: coeficientes como odds ratio (por cada 100 puntos de Elo, etc.)
 coef_log <- tibble(
   variable    = names(coef(modelo_log)),
   coeficiente = unname(coef(modelo_log)),
@@ -214,7 +192,7 @@ importancia <- tibble(
 print(importancia)
 
 # -------------------------------------------------------------
-# 9. CALIBRACIÓN: cuando el modelo dice 70 %, ¿gana el 70 %?
+# 9. CALIBRACIÓN:
 # -------------------------------------------------------------
 calibracion <- test |>
   select(gana_j1, prob_log, prob_rf, prob_elo) |>
@@ -229,8 +207,6 @@ calibracion <- test |>
 
 # -------------------------------------------------------------
 # 10. TABLA DE PREDICCIONES PARA TABLEAU
-# Elegimos la regresión logística como modelo final (o cámbialo a
-# prob_rf si el random forest sale claramente mejor en las métricas).
 # -------------------------------------------------------------
 predicciones <- bind_rows(
   test |> mutate(conjunto = "Test 2024-2025"),
